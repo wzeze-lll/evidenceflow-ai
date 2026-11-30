@@ -175,8 +175,8 @@ export function ConsensusMap() {
         setSelectedTopic(generated[0]);
         setPhase("results");
       }
-    } catch {
-      setErrorMsg("分析失败。请检查数据库并重试。");
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : "分析失败，请检查服务配置后重试。");
       setPhase("error");
     }
   }, [selectedDocIds]);

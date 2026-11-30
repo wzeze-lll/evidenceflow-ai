@@ -7,6 +7,7 @@ import type {
   Document,
   DocumentChunk,
 } from "@/types";
+import { parseArrayResponse, record, textField, choice, verifiedSource } from "./source-validation";
 import { generateId } from "@/lib/utils";
 
 interface ProviderConfig {
@@ -259,8 +260,8 @@ export class OpenAICompatibleProvider implements AIProvider {
       docMap.get(doc.id)!.texts.push(c.content.slice(0, 500));
     }
 
-    const docContexts = Array.from(docMap.entries()).map(([, info]) =>
-      `【${info.name}】\n${info.texts.join("\n")}`
+    const docContexts = Array.from(docMap.entries()).map(([id, info]) =>
+      `【${info.name}】文档 ID: ${id}\n${info.texts.join("\n")}`
     ).join("\n\n========\n\n");
 
     const res = await fetch(`${this.config.baseUrl}/chat/completions`, {
@@ -276,15 +277,9 @@ export class OpenAICompatibleProvider implements AIProvider {
             role: "system",
             content: `你是一个专业的文档分析专家。你的任务是找出多份文档之间的所有差异和潜在冲突。
 
-重要：即使文档看起来一致，也要找出以下类型的差异：
-1. 数据差异 - 数字、日期、数量、百分比不同
-2. 观点差异 - 对同一问题的不同看法或结论
-3. 定义差异 - 对同一术语的不同定义或理解
-4. 范围差异 - 涵盖范围、侧重点不同
-5. 方法论差异 - 不同的方法、步骤、方案
-6. 细节差异 - 任何细节上的不一致
-
-即使差异很小，也要列出来。用户需要看到所有可能的分歧点。
+只报告原文能够支持的实质冲突。篇幅、关键词覆盖或表达方式不同不等于冲突。
+每个冲突必须引用至少两份文档的连续原文，documentRef 使用所提供的文档 ID。
+没有可靠冲突时返回空数组 []，不得为了凑数量编造差异。
 
 返回 JSON 数组（不要markdown代码块）：
 [
@@ -294,7 +289,7 @@ export class OpenAICompatibleProvider implements AIProvider {
     "type": "data" | "definition" | "opinion" | "timeline" | "methodology",
     "documents": [
       {
-        "documentRef": "文档名称",
+        "documentRef": "文档 ID",
         "viewpoint": "该文档的观点（中文）",
         "evidence": "原文引用"
       }
@@ -304,7 +299,7 @@ export class OpenAICompatibleProvider implements AIProvider {
   }
 ]
 
-至少返回2-3个差异。如果实在找不到任何差异，说明文档可能在讨论不同主题。`,
+只返回有原文依据的结果，没有冲突就返回 []。`,
           },
           {
             role: "user",
@@ -318,45 +313,24 @@ export class OpenAICompatibleProvider implements AIProvider {
 
     if (!res.ok) throw new Error(`Conflict detection failed: ${res.status}`);
     const data = await res.json();
-    const text = data.choices?.[0]?.message?.content || "[]";
-    try {
-      const jsonStr = text.replace(/```json\n?/g, "").replace(/```\n?/g, "").replace(/```/g, "").trim();
-      const arrStart = jsonStr.indexOf("[");
-      const arrEnd = jsonStr.lastIndexOf("]") + 1;
-      const cleanJson = arrStart >= 0 ? jsonStr.slice(arrStart, arrEnd) : jsonStr;
-      const conflicts: ConflictItem[] = JSON.parse(cleanJson || "[]");
-
-      // Map document names back to IDs
-      return conflicts.map((c) => ({
-        ...c,
-        id: generateId(),
-        createdAt: new Date().toISOString(),
-        documents: c.documents.map((d: any) => {
-          const matched = documents.find((doc) => {
-            if (!d.documentRef) return false;
-            // Try exact match first
-            if (doc.fileName === d.documentRef) return true;
-            // Try case-insensitive normalized match
-            const normFileName = doc.fileName.toLowerCase().trim();
-            const normRef = d.documentRef.toLowerCase().trim();
-            if (normFileName === normRef) return true;
-            // Try substring match with minimum length guard (3+ chars to avoid false positives)
-            if (normRef.length >= 3 && normFileName.includes(normRef)) return true;
-            if (normFileName.length >= 3 && normRef.includes(normFileName)) return true;
-            return false;
-          });
-          return {
-            documentId: matched?.id || documents[0]?.id || "",
-            documentName: d.documentRef || matched?.fileName || "",
-            viewpoint: d.viewpoint || "",
-            evidence: d.evidence || "",
-          };
-        }),
-      }));
-    } catch (parseErr) {
-      console.warn("[detectConflicts] Parse failed, using local analysis:", parseErr);
-      return generateLocalConflicts(documents, chunks);
-    }
+    const text = textField(data.choices?.[0]?.message?.content);
+    return parseArrayResponse(text).map((value): ConflictItem => {
+      const c = record(value);
+      if (!Array.isArray(c.documents)) throw new Error("AI 冲突结果缺少来源文档，请重试。");
+      const sources = c.documents.map(value => {
+        const d = record(value);
+        const doc = verifiedSource(d.documentRef, d.evidence, documents, chunks);
+        return { documentId: doc.id, documentName: doc.fileName,
+          viewpoint: textField(d.viewpoint), evidence: textField(d.evidence) };
+      });
+      const unique = new Map(sources.map(d => [d.documentId, d]));
+      if (unique.size < 2) throw new Error("AI 冲突结果不足两份有效来源，请重试。");
+      return { id: generateId(), createdAt: new Date().toISOString(),
+        topic: textField(c.topic), level: choice(c.level, ["high", "medium", "low"] as const),
+        type: choice(c.type, ["data", "definition", "opinion", "timeline", "methodology"] as const),
+        documents: [...unique.values()], aiAnalysis: textField(c.aiAnalysis),
+        suggestedVerification: textField(c.suggestedVerification) };
+    });
   }
 
   async generateConsensusTopics(
@@ -366,7 +340,7 @@ export class OpenAICompatibleProvider implements AIProvider {
   ): Promise<ConsensusTopic[]> {
     const ctx = chunks.map((c, i) => {
       const doc = documents.find((d) => d.id === c.documentId);
-      return `[Chunk ${i + 1}] From "${doc?.fileName}":\n${c.content}`;
+      return `[Chunk ${i + 1}] From "${doc?.fileName}" (document ID: ${c.documentId}):\n${c.content}`;
     }).join("\n\n---\n\n");
 
     const res = await fetch(`${this.config.baseUrl}/chat/completions`, {
@@ -389,14 +363,14 @@ export class OpenAICompatibleProvider implements AIProvider {
     "level": "strong" | "moderate" | "weak" | "contested",
     "description": "共识描述（中文）",
     "supportingDocuments": [
-      {"documentRef": "文档引用", "excerpt": "支持原文"}
+      {"documentRef": "文档 ID", "excerpt": "连续原文引用"}
     ],
     "opposingDocuments": [],
     "coveragePercentage": 75
   }
 ]
 
-只返回 JSON 数组。所有内容用中文。`,
+只返回 JSON 数组。所有内容用中文。documentRef 必须使用文档 ID；excerpt 必须逐字引用提供的原文。没有至少两份文档依据的主题时返回 []。`,
           },
           {
             role: "user",
@@ -410,39 +384,29 @@ export class OpenAICompatibleProvider implements AIProvider {
 
     if (!res.ok) throw new Error(`Consensus analysis failed: ${res.status}`);
     const data = await res.json();
-    const text = data.choices?.[0]?.message?.content || "[]";
-    try {
-      const jsonStr = text.replace(/```json\n?/g, "").replace(/```\n?/g, "").trim();
-      const topics: ConsensusTopic[] = JSON.parse(jsonStr);
-      return topics.map((t) => ({
-        ...t,
-        id: generateId(),
-        supportingDocuments: t.supportingDocuments.map((s: Record<string, string>) => {
-          const docRef = s.documentRef || "";
-          const matched = documents.find((doc) =>
-            docRef && (doc.fileName === docRef || doc.fileName.includes(docRef) || docRef.includes(doc.fileName))
-          );
-          return {
-            documentId: matched?.id || documents[0]?.id || "",
-            documentName: matched?.fileName || docRef || documents[0]?.fileName || "",
-            excerpt: s.excerpt || "",
-          };
-        }),
-        opposingDocuments: (t.opposingDocuments || []).map((o: Record<string, string>) => {
-          const docRef = o.documentRef || "";
-          const matched = documents.find((doc) =>
-            docRef && (doc.fileName === docRef || doc.fileName.includes(docRef) || docRef.includes(doc.fileName))
-          );
-          return {
-            documentId: matched?.id || documents[0]?.id || "",
-            documentName: matched?.fileName || docRef || documents[0]?.fileName || "",
-            excerpt: o.excerpt || "",
-          };
-        }),
-      }));
-    } catch {
-      return [];
-    }
+    const text = textField(data.choices?.[0]?.message?.content);
+    return parseArrayResponse(text).map((value): ConsensusTopic => {
+      const t = record(value);
+      const mapSources = (values: unknown) => {
+        if (!Array.isArray(values)) throw new Error("AI 共识结果缺少来源列表，请重试。");
+        const sources = values.map(value => {
+          const s = record(value);
+          const doc = verifiedSource(s.documentRef, s.excerpt, documents, chunks);
+          return { documentId: doc.id, documentName: doc.fileName, excerpt: textField(s.excerpt) };
+        });
+        return [...new Map(sources.map(s => [s.documentId, s])).values()];
+      };
+      const supportingDocuments = mapSources(t.supportingDocuments);
+      const opposingDocuments = mapSources(t.opposingDocuments ?? []);
+      const ids = new Set([...supportingDocuments, ...opposingDocuments].map(d => d.documentId));
+      if (!supportingDocuments.length || ids.size < 2 || ids.size !== supportingDocuments.length + opposingDocuments.length) {
+        throw new Error("AI 共识来源不足或立场重复，请重试。");
+      }
+      return { id: generateId(), topic: textField(t.topic), description: textField(t.description),
+        level: choice(t.level, ["strong", "moderate", "weak", "contested"] as const),
+        supportingDocuments, opposingDocuments,
+        coveragePercentage: Math.round(100 * supportingDocuments.length / new Set(documents.map(d => d.id)).size) };
+    });
   }
 
   async generateDecisionBrief(
@@ -458,7 +422,7 @@ export class OpenAICompatibleProvider implements AIProvider {
   ): Promise<DecisionBrief> {
     const ctx = chunks.map((c, i) => {
       const doc = documents.find((d) => d.id === c.documentId);
-      return `[Chunk ${i + 1}] From "${doc?.fileName}":\n${c.content}`;
+      return `[Chunk ${i + 1}] From "${doc?.fileName}" (document ID: ${c.documentId}):\n${c.content}`;
     }).join("\n\n---\n\n");
 
     const res = await fetch(`${this.config.baseUrl}/chat/completions`, {
@@ -519,7 +483,7 @@ export class OpenAICompatibleProvider implements AIProvider {
           id: generateId(),
           title: String(s.title || ""),
           content: String(s.content || ""),
-          citations: [],
+          citations: this.parseCitations(String(s.content || ""), { chunks, documents }),
           order: Number(s.order || 0),
         })),
         createdAt: new Date().toISOString(),
@@ -616,70 +580,4 @@ export class OpenAICompatibleProvider implements AIProvider {
     // Leave relation unassessed and do not manufacture a relevance score.
     return citations.slice(0, 10);
   }
-}
-
-// Local fallback: basic conflict detection without AI
-function generateLocalConflicts(documents: Document[], chunks: DocumentChunk[]): ConflictItem[] {
-  const conflicts: ConflictItem[] = [];
-  if (documents.length < 2) return conflicts;
-
-  // Group chunks by document
-  const docTexts = new Map<string, string[]>();
-  for (const c of chunks) {
-    if (!docTexts.has(c.documentId)) docTexts.set(c.documentId, []);
-    docTexts.get(c.documentId)!.push(c.content);
-  }
-
-  // Compare document lengths
-  const lengths = Array.from(docTexts.entries()).map(([id, texts]) => ({
-    id,
-    name: documents.find(d => d.id === id)?.fileName || id,
-    length: texts.join(" ").length,
-    wordCount: texts.join(" ").split(/\s+/).length,
-  }));
-
-  if (lengths.length >= 2) {
-    const max = lengths.reduce((a, b) => a.length > b.length ? a : b);
-    const min = lengths.reduce((a, b) => a.length < b.length ? a : b);
-    if (max.length > min.length * 1.5) {
-      conflicts.push({
-        id: generateId(),
-        topic: "文档篇幅差异",
-        level: "low",
-        type: "data",
-        documents: [
-          { documentId: max.id, documentName: max.name, viewpoint: `${max.wordCount} 词`, evidence: "文档内容较多" },
-          { documentId: min.id, documentName: min.name, viewpoint: `${min.wordCount} 词`, evidence: "文档内容较少" },
-        ],
-        aiAnalysis: `两份文档篇幅差异较大（${max.wordCount} vs ${min.wordCount} 词），可能覆盖范围不同或详略程度不同。`,
-        suggestedVerification: "检查文档是否涵盖相同主题范围，确认是否需要补充内容。",
-        createdAt: new Date().toISOString(),
-      });
-    }
-  }
-
-  // Compare keywords (simple word frequency)
-  const allKeywords = documents.flatMap(d => d.keywords.slice(0, 5));
-  const uniqueKeywords = [...new Set(allKeywords)];
-  for (const kw of uniqueKeywords.slice(0, 3)) {
-    const docsWith = documents.filter(d => d.keywords.includes(kw));
-    const docsWithout = documents.filter(d => !d.keywords.includes(kw));
-    if (docsWith.length > 0 && docsWithout.length > 0) {
-      conflicts.push({
-        id: generateId(),
-        topic: `关键词覆盖差异：${kw}`,
-        level: "low",
-        type: "definition",
-        documents: [
-          { documentId: docsWith[0].id, documentName: docsWith[0].fileName, viewpoint: `提及"${kw}"`, evidence: `该文档涉及${kw}相关内容` },
-          { documentId: docsWithout[0].id, documentName: docsWithout[0].fileName, viewpoint: `未提及"${kw}"`, evidence: "该文档未涉及该主题" },
-        ],
-        aiAnalysis: `"${kw}" 在部分文档中出现，其他文档未涉及，可能说明文档侧重点不同。`,
-        suggestedVerification: "检查各文档的主题覆盖范围，确认是否存在信息缺失。",
-        createdAt: new Date().toISOString(),
-      });
-    }
-  }
-
-  return conflicts.slice(0, 5);
 }
