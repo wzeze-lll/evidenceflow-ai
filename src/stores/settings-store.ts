@@ -28,11 +28,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     try {
       const stored = await db.settings.get("user-settings");
       if (stored) {
-        // Auto-fix: migrate old model names to valid ones
-        if (stored.aiModel === "deepseek-chat" || stored.aiModel === "gpt-4o") {
-          stored.aiModel = "deepseek-v4-pro";
-          await db.settings.put({ id: "user-settings", ...stored } as any);
-        }
         set({ settings: { ...DEFAULT_SETTINGS, ...stored }, loaded: true });
       } else {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any

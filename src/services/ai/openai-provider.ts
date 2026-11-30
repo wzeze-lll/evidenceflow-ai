@@ -181,7 +181,7 @@ export class OpenAICompatibleProvider implements AIProvider {
     chunks: DocumentChunk[],
     mode: string
   ): Promise<{ content: string; citations: Citation[] }> {
-    const ctx = chunks.map((c, i) => `[${i + 1}] ${c.content}`).join("\n\n");
+    const ctx = chunks.map((c, i) => `[Chunk ${i + 1}] ${c.content}`).join("\n\n");
     const res = await fetch(`${this.config.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
@@ -193,7 +193,7 @@ export class OpenAICompatibleProvider implements AIProvider {
         messages: [
           {
             role: "system",
-            content: `你是一个文档分析师。请提供一份${mode}摘要，包括关键要点、重要数据和建议行动。引用来源时使用文档名称，如"《文档名》中提到..."。`,
+            content: `你是一个文档分析师。请提供一份${mode}摘要，包括关键要点、重要数据和建议行动。引用具体原文时必须使用 [Chunk N]，N 对应提供的片段编号；没有依据时不要生成引用。`,
           },
           {
             role: "user",
@@ -215,12 +215,10 @@ export class OpenAICompatibleProvider implements AIProvider {
     relevantChunks: DocumentChunk[][]
   ): Promise<{ content: string; citations: Citation[] }> {
     const allChunks = relevantChunks.flat();
-    const ctx = documents
-      .map((d, i) => {
-        const chs = relevantChunks[i] || [];
-        return `Document ${i + 1}: ${d.fileName}\n${chs.map((c, j) => `[${i + 1}-${j + 1}] ${c.content}`).join("\n")}`;
-      })
-      .join("\n\n");
+    const ctx = allChunks.map((chunk, i) => {
+      const doc = documents.find((d) => d.id === chunk.documentId);
+      return `[Chunk ${i + 1}] ${doc?.fileName || "未知文档"}\n${chunk.content}`;
+    }).join("\n\n");
 
     const res = await fetch(`${this.config.baseUrl}/chat/completions`, {
       method: "POST",
@@ -233,7 +231,7 @@ export class OpenAICompatibleProvider implements AIProvider {
         messages: [
           {
             role: "system",
-            content: "你是一个文档分析师。比较多份文档，找出相似之处、差异、共同主题和独特观点。",
+            content: "你是一个文档分析师。比较多份文档，找出相似之处、差异、共同主题和独特观点。引用具体原文必须使用 [Chunk N]，没有依据时不要生成引用。",
           },
           { role: "user", content: `请比较多份文档：\n\n${ctx}` },
         ],
@@ -554,7 +552,7 @@ export class OpenAICompatibleProvider implements AIProvider {
     let prompt = `你是一个智能文档分析助手。基于提供的文档内容回答用户问题。
 
 原则：
-1. 引用来源时使用文档名称，如"《文档名》中提到..."
+1. 引用具体原文时必须使用 [Chunk N]，N 对应提供的片段编号；没有依据时不要生成引用。文档名称不能代替片段编号。
 2. 诚实说明文档中有和没有的内容
 3. 多份文档分歧时客观指出
 4. 区分事实和分析推断
@@ -569,7 +567,7 @@ export class OpenAICompatibleProvider implements AIProvider {
       for (let i = 0; i < context.chunks.length; i++) {
         const chunk = context.chunks[i];
         const doc = context.documents?.find((d) => d.id === chunk.documentId);
-        prompt += `\n【${doc?.fileName || "未知文档"}】`;
+        prompt += `\n[Chunk ${i + 1}] 【${doc?.fileName || "未知文档"}】`;
         if (chunk.pageNumber) prompt += ` 第${chunk.pageNumber}页`;
         if (chunk.sectionTitle) prompt += ` ${chunk.sectionTitle}`;
         prompt += `:\n${chunk.content}\n`;
@@ -587,18 +585,9 @@ export class OpenAICompatibleProvider implements AIProvider {
     const citations: Citation[] = [];
     const seen = new Set<number>();
 
-    const relationOptions: Array<"support" | "complement" | "contradict" | "uncertain"> = [
-      "support", "complement", "support", "complement",
-    ];
-
-    // Match [Chunk N], [N], 【N】, 《文档名》
-    const patterns = [
-      /\[Chunk\s*(\d+)\]/gi,
-      /\[(\d+)\]/g,
-      /【(\d+)】/g,
-      /片段\s*(\d+)/gi,
-      /Chunk\s*(\d+)/gi,
-    ];
+    // Only explicit chunk markers identify a source; a document name or bare
+    // number is not enough to choose a passage on the user's behalf.
+    const patterns = [/\[Chunk\s*(\d+)\]/gi];
 
     for (const regex of patterns) {
       let match;
@@ -608,6 +597,7 @@ export class OpenAICompatibleProvider implements AIProvider {
           seen.add(idx);
           const chunk = context.chunks[idx];
           const doc = context.documents?.find((d) => d.id === chunk.documentId);
+          if (!doc) continue;
           citations.push({
             id: generateId(),
             chunkId: chunk.id,
@@ -616,45 +606,14 @@ export class OpenAICompatibleProvider implements AIProvider {
             text: chunk.content.slice(0, 300),
             pageNumber: chunk.pageNumber,
             sectionTitle: chunk.sectionTitle || "正文",
-            relation: relationOptions[citations.length % relationOptions.length],
-            relevanceScore: 0.9,
+            relation: "uncertain",
           });
         }
       }
     }
 
-    // Also match document name references: 《文档名》
-    if (context.documents) {
-      for (const doc of context.documents) {
-        const namePattern = new RegExp(`《${doc.fileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}》`, 'g');
-        if (namePattern.test(content)) {
-          // Find chunks from this document
-          const docChunks = context.chunks.filter(c => c.documentId === doc.id);
-          for (const chunk of docChunks.slice(0, 3)) {
-            if (citations.length >= 10) break;
-            const idx = context.chunks.indexOf(chunk);
-            if (idx >= 0 && !seen.has(idx)) {
-              seen.add(idx);
-              citations.push({
-                id: generateId(),
-                chunkId: chunk.id,
-                documentId: chunk.documentId,
-                documentName: doc.fileName,
-                text: chunk.content.slice(0, 300),
-                pageNumber: chunk.pageNumber,
-                sectionTitle: chunk.sectionTitle || "正文",
-                relation: relationOptions[citations.length % relationOptions.length],
-                relevanceScore: 0.85,
-              });
-            }
-          }
-        }
-      }
-    }
-
-    // No automatic fallback — only return citations the AI explicitly referenced.
-    // The UI layer should show "AI未提供明确引用来源" when no citations are found.
-
+    // A marker identifies the passage, not whether it supports the claim.
+    // Leave relation unassessed and do not manufacture a relevance score.
     return citations.slice(0, 10);
   }
 }

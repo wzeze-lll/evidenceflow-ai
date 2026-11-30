@@ -516,8 +516,8 @@ export function Settings() {
                   <span className="text-sm font-medium">本地处理</span>
                 </div>
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  所有文档在浏览器本地解析和分析。
-                  除非你明确将其发送到远程 AI 服务，否则文件不会离开你的设备。
+                  文档在浏览器本地解析并保存。
+                  模拟模式不发送模型请求；启用远程 AI 后，分析所需文本会发送到你配置的服务。
 
                 </p>
                 <Badge variant="success" className="mt-2 text-[10px]">
@@ -531,8 +531,8 @@ export function Settings() {
                   <span className="text-sm font-medium">远程 AI</span>
                 </div>
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  使用远程 AI 服务时，仅发送匿名化的文本摘录。
-                  完整的文档和个人数据不会被传输。
+                  使用远程 AI 时会发送问题、对话内容、文档名称和原文片段；摘要等功能可能发送整篇提取文本。
+                  当前不自动匿名化，请先移除敏感内容，并确认服务商的数据政策。
 
                 </p>
                 <Badge variant="warning" className="mt-2 text-[10px]">

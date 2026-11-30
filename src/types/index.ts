@@ -95,7 +95,7 @@ export interface Citation {
   pageNumber?: number;
   sectionTitle?: string;
   relation: EvidenceRelation;
-  relevanceScore: number;
+  relevanceScore?: number;
 }
 
 // ---- Evidence Chain ----

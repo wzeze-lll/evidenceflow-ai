@@ -69,7 +69,7 @@ EvidenceFlow AI 解决的是更深层的问题：
 ## 快速开始
 
 ### 环境要求
-- Node.js 18+
+- Node.js 22.13+（22.x）或 24+；Node 18/20 不满足当前 PDF 解析依赖
 - npm 或 pnpm
 
 ### 安装与运行
@@ -79,7 +79,7 @@ EvidenceFlow AI 解决的是更深层的问题：
 cd evidenceflow-ai
 
 # 安装依赖
-npm install
+npm ci
 
 # 启动开发服务器
 npm run dev
@@ -125,8 +125,8 @@ npm run dev
 
 - ✅ 所有文档在浏览器本地解析
 - ✅ 数据存储在浏览器 IndexedDB
-- ✅ 远程 AI 调用仅发送文本片段
-- ✅ API Key 仅存储在本地
+- 远程 AI 会接收问题、对话、文档名和原文片段；部分功能可能发送整篇提取文本，当前不自动匿名化
+- API Key 存储在本地，请求时作为认证信息发往配置的服务；导出备份会隐藏密钥
 - ✅ 可随时清除所有本地数据
 
 ## 项目目录
@@ -189,3 +189,9 @@ npm run build
 ---
 
 **EvidenceFlow AI** — From Documents to Evidence. From Evidence to Insight. From Insight to Decision.
+
+### 配置与引用边界
+
+重新打开应用会保留已保存的提供商和模型名称，不会自动替换成其他模型。在线聊天、摘要和比较采用 `[Chunk N]` 片段编号定位引用；只写文档名称时不会猜测原文位置。引用关系默认标为未确定，不生成未经评估的相关性分数；仍需对照原文判断是否支持结论。
+
+自动测试使用模拟响应和临时数据库，不调用真实模型服务；通过测试不代表某个外部模型或 API 密钥已验证可用。
