@@ -70,7 +70,7 @@ function tokenize(text: string): string[] {
   const tokens: string[] = [];
 
   // Split by whitespace and punctuation
-  const parts = text.split(/[\s,.;:!?()\[\]{}"'，。！？；：、""''《》【】\n\r\t]+/).filter(Boolean);
+  const parts = text.split(/[\s,.;:!?()[\]{}"'，。！？；：、""''《》【】\n\r\t]+/).filter(Boolean);
 
   for (const part of parts) {
     // For pure Chinese text (no spaces), use bigram tokenization

@@ -78,7 +78,7 @@ function countWords(text: string): number {
         wordChars++;
         inWord = false;
       }
-    } else if (/[\s,.;:!?()\[\]{}"'\n\r\t]/.test(ch)) {
+    } else if (/[\s,.;:!?()[\]{}"'\n\r\t]/.test(ch)) {
       if (inWord) {
         wordChars++;
         inWord = false;
@@ -93,7 +93,7 @@ function countWords(text: string): number {
 }
 
 function extractKeywords(text: string): string[] {
-  const words = text.toLowerCase().split(/[\s,.;:!?()\[\]{}"'\n\r\t]+/).filter(Boolean);
+  const words = text.toLowerCase().split(/[\s,.;:!?()[\]{}"'\n\r\t]+/).filter(Boolean);
   const stopWords = new Set([
     "the", "a", "an", "is", "are", "was", "were", "be", "been", "being",
     "have", "has", "had", "do", "does", "did", "will", "would", "could",

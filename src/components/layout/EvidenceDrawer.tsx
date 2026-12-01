@@ -14,41 +14,36 @@ export function EvidenceDrawer() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (evidenceDrawerOpen && evidenceDrawerData) {
-      loadEvidence();
-    }
-  }, [evidenceDrawerOpen, evidenceDrawerData]);
-
-  const loadEvidence = async () => {
+    let cancelled = false;
+    setEvidences([]); setFullTexts({}); setExpandedId(null);
+    if (!evidenceDrawerOpen) { setLoading(false); return; }
     setLoading(true);
-    try {
-      let evids: Evidence[] = [];
-      if (evidenceDrawerData?.claimId) {
-        evids = await db.evidences.where("claimId").equals(evidenceDrawerData.claimId).toArray();
-      } else if (evidenceDrawerData?.evidenceId) {
-        const evid = await db.evidences.get(evidenceDrawerData.evidenceId);
-        evids = evid ? [evid] : [];
-      } else {
-        evids = await db.evidences.orderBy("createdAt").reverse().limit(20).toArray();
-      }
-      setEvidences(evids);
-
-      // Pre-load full text for each evidence's document (lazy, only on expand)
-      const texts: Record<string, string> = {};
-      const loadedDocs = new Set<string>();
-      for (const evi of evids) {
-        if (!loadedDocs.has(evi.documentId)) {
-          loadedDocs.add(evi.documentId);
-          const chunks = await db.chunks.where("documentId").equals(evi.documentId).toArray();
-          texts[evi.documentId] = chunks.map(c => c.content).join("\n\n");
+    async function load() {
+      try {
+        let evids: Evidence[];
+        if (evidenceDrawerData?.claimId) {
+          evids = await db.evidences.where("claimId").equals(evidenceDrawerData.claimId).toArray();
+        } else if (evidenceDrawerData?.evidenceId) {
+          const evid = await db.evidences.get(evidenceDrawerData.evidenceId);
+          evids = evid ? [evid] : [];
+        } else {
+          evids = (await db.evidences.toArray()).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20);
         }
+        const texts: Record<string, string> = {};
+        for (const id of new Set(evids.map(e => e.documentId))) {
+          const chunks = await db.chunks.where("documentId").equals(id).toArray();
+          texts[id] = chunks.sort((a, b) => a.position - b.position).map(c => c.content).join("\n\n");
+        }
+        if (!cancelled) { setEvidences(evids); setFullTexts(texts); }
+      } catch {
+        if (!cancelled) { setEvidences([]); setFullTexts({}); }
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setFullTexts(texts);
-    } catch {
-      setEvidences([]);
     }
-    setLoading(false);
-  };
+    void load();
+    return () => { cancelled = true; };
+  }, [evidenceDrawerOpen, evidenceDrawerData]);
 
   return (
     <AnimatePresence>
@@ -124,7 +119,7 @@ export function EvidenceDrawer() {
 
                     {expandedId === evi.id && (
                       <div className="mt-3 pt-3 border-t border-border text-xs text-muted-foreground">
-                        以上为该文档相关段落的完整原文。
+                        以上为该文档已解析的全部文本，按原文片段顺序排列。
                       </div>
                     )}
                   </div>

@@ -5,6 +5,7 @@ import {
   Send, Loader2, FileText, ExternalLink, Copy, Check, Download, Trash2,
 } from "lucide-react";
 import { db } from "@/db/database";
+import { saveResponse } from "@/services/conversations/save-response";
 import { getAIProvider } from "@/services/ai/provider";
 import { retrieveRelevantChunks } from "@/services/retrieval/keyword-retrieval";
 import { getRelationLabel, getRelationColor } from "@/services/citation/citation-mapper";
@@ -16,7 +17,7 @@ function makeWelcomeMsg(): AIMessage {
   return {
     id: "welcome",
     role: "assistant",
-    content: "你好！我已分析了你的文档。你可以针对文档内容提问，我会引用原文来支撑回答。试试询问关键发现、对比分析或具体话题。",
+    content: "你好！你可以针对已上传的文档提问，我会引用原文来支撑回答。试试询问关键发现、对比分析或具体话题。",
     citations: [],
     createdAt: new Date().toISOString(),
   };
@@ -26,7 +27,7 @@ export function AIReader() {
   const [searchParams] = useSearchParams();
   const urlDocId = searchParams.get("doc");
   const { readerDocId, setReaderDocId } = useAppStore();
-  const docId = urlDocId || readerDocId;
+  const docId = urlDocId;
   const [documents, setDocuments] = useState<Document[]>([]);
   const [selectedDoc, setSelectedDoc] = useState<Document | null>(null);
   const [chunks, setChunks] = useState<DocumentChunk[]>([]);
@@ -37,60 +38,50 @@ export function AIReader() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const loadingRef = useRef(false);
+  const loadVersion = useRef(0);
+  const pendingDocuments = useRef(new Set<string>());
+  const activeDocument = useRef<string | null>(null);
+  const [documentLoading, setDocumentLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const { openEvidenceDrawer } = useAppStore();
 
   // Load data for a specific document (or all documents if null).
   // Accepts a targetDocId to support both URL-based initial load and
   // sidebar clicks (which do not change the URL).
   const loadDataForDoc = useCallback(async (targetDocId: string | null) => {
-    const docs = await db.documents.toArray();
-    setDocuments(docs);
-
-    if (targetDocId) {
-      const doc = docs.find(d => d.id === targetDocId) ?? null;
-      if (doc) {
-        setSelectedDoc(doc);
-        const chs = await db.chunks.where("documentId").equals(targetDocId).toArray();
-        setChunks(chs);
-
-        // Load existing conversation for this specific document
-        const conv = await db.conversations.where("documentId").equals(targetDocId).first();
-        if (conv && conv.messages.length > 0) {
-          setConversation(conv);
-          setMessages(conv.messages);
-        } else {
-          const newConv: AIConversation = {
-            id: generateId(),
-            documentId: targetDocId,
-            messages: [makeWelcomeMsg()],
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          };
-          setConversation(newConv);
-          setMessages([makeWelcomeMsg()]);
-        }
-      }
-    } else {
-      // "全部文档" mode — load chunks from EVERY document
-      setSelectedDoc(null);
-      const chs = await db.chunks.toArray();
-      setChunks(chs);
-
-      // Load general conversation (documentId = "" marks the global conversation)
-      const conv = await db.conversations.where("documentId").equals("").first();
-      if (conv && conv.messages.length > 0) {
-        setConversation(conv);
-        setMessages(conv.messages);
-      } else {
-        setConversation(null);
-        setMessages([makeWelcomeMsg()]);
-      }
+    const version = ++loadVersion.current;
+    setDocumentLoading(true); setLoadError(null);
+    activeDocument.current = targetDocId || "";
+    loadingRef.current = pendingDocuments.current.has(activeDocument.current);
+    setLoading(loadingRef.current);
+    setSelectedDoc(null); setChunks([]); setConversation(null);
+    setMessages([makeWelcomeMsg()]);
+    try {
+      const [docs, chs, conv] = await Promise.all([
+        db.documents.toArray(),
+        targetDocId ? db.chunks.where("documentId").equals(targetDocId).toArray() : db.chunks.toArray(),
+        db.conversations.where("documentId").equals(targetDocId || "").first(),
+      ]);
+      if (version !== loadVersion.current) return;
+      const doc = targetDocId ? docs.find(d => d.id === targetDocId) ?? null : null;
+      setDocuments(docs);
+      if (targetDocId && !doc) throw new Error("文档已不存在，请选择其他文档。");
+      setSelectedDoc(doc); setChunks(chs);
+      setConversation(conv ?? null);
+      setMessages(conv?.messages.length ? conv.messages : [makeWelcomeMsg()]);
+    } catch (error) {
+      if (version === loadVersion.current) setLoadError(error instanceof Error ? error.message : "文档加载失败，请重试。");
+    } finally {
+      if (version === loadVersion.current) setDocumentLoading(false);
     }
   }, []);
 
   // Initial load from URL param on mount / URL change
   useEffect(() => {
-    loadDataForDoc(docId || null);
+    void loadDataForDoc(docId || null);
+    const lifetime = loadVersion;
+    const active = activeDocument;
+    return () => { ++lifetime.current; active.current = null; };
   }, [docId, loadDataForDoc]);
 
   // Handle navigation from EvidenceDrawer - load specific doc once
@@ -99,14 +90,19 @@ export function AIReader() {
       loadDataForDoc(readerDocId);
       setReaderDocId(null);
     }
-  }, [readerDocId]);
+  }, [readerDocId, loadDataForDoc, setReaderDocId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "instant" });
   }, [messages]);
 
   const handleSend = async () => {
-    if (!input.trim() || loadingRef.current) return;
+    if (!input.trim() || loadingRef.current || documentLoading || loadError) return;
+    const targetKey = selectedDoc?.id || "";
+    if (pendingDocuments.current.has(targetKey)) return;
+    pendingDocuments.current.add(targetKey);
+    const version = loadVersion.current;
+    const isCurrent = () => version === loadVersion.current;
     loadingRef.current = true;
     const userMsg: AIMessage = {
       id: `msg-${Date.now()}`,
@@ -138,9 +134,10 @@ export function AIReader() {
     setMessages(msgsWithUser);
     conv = { ...conv, messages: msgsWithUser, updatedAt: new Date().toISOString() };
     setConversation(conv);
-    await db.conversations.put(conv);
 
+    let failure: AIMessage | null = null;
     try {
+      await db.conversations.put(conv);
       const provider = getAIProvider();
       // Get more chunks to ensure coverage across all documents
       let results = retrieveRelevantChunks(userMsg.content, chunks, 20);
@@ -173,45 +170,9 @@ export function AIReader() {
         createdAt: new Date().toISOString(),
       };
       const finalMessages = [...msgsWithUser, assistantMsg];
-      setMessages(finalMessages);
-
-      // Save conversation with assistant message
       conv = { ...conv, messages: finalMessages, updatedAt: new Date().toISOString() };
-      await db.conversations.put(conv);
-      setConversation(conv);
-
-      // Save claim + evidence to DB for Evidence Chain
-      if (response.citations.length > 0) {
-        const claimId = generateId();
-        const supportCount = response.citations.filter(c => c.relation === 'support').length;
-        const contradictCount = response.citations.filter(c => c.relation === 'contradict').length;
-
-        await db.claims.put({
-          id: claimId,
-          conversationId: conv.id,
-          content: `**问题：** ${userMsg.content}\n\n**回答：** ${assistantMsg.content}`,
-          confidence: supportCount > 0 ? 'high' : 'medium',
-          evidenceCount: response.citations.length,
-          supportCount,
-          contradictCount,
-          createdAt: new Date().toISOString(),
-        });
-
-        for (const cite of response.citations) {
-          await db.evidences.put({
-            id: cite.id,
-            claimId,
-            citationId: cite.id,
-            documentId: cite.documentId,
-            documentName: cite.documentName,
-            text: cite.text,
-            pageNumber: cite.pageNumber,
-            sectionTitle: cite.sectionTitle,
-            relation: cite.relation,
-            createdAt: new Date().toISOString(),
-          });
-        }
-      }
+      await saveResponse(conv, userMsg.content, assistantMsg);
+      if (isCurrent()) { setMessages(finalMessages); setConversation(conv); }
     } catch (err) {
       const errorMsg: AIMessage = {
         id: `msg-${Date.now()}-error`,
@@ -220,14 +181,18 @@ export function AIReader() {
         citations: [],
         createdAt: new Date().toISOString(),
       };
-      const finalMessages = [...msgsWithUser, errorMsg];
-      setMessages(finalMessages);
-      conv = { ...conv, messages: finalMessages, updatedAt: new Date().toISOString() };
-      await db.conversations.put(conv);
-      setConversation(conv);
+      failure = errorMsg;
+      if (isCurrent()) setMessages([...msgsWithUser, errorMsg]);
+    } finally {
+      pendingDocuments.current.delete(targetKey);
+      if (activeDocument.current === targetKey) {
+        setLoading(false); loadingRef.current = false;
+        if (!isCurrent()) {
+          if (failure) setMessages([...msgsWithUser, failure]);
+          else void loadDataForDoc(targetKey || null);
+        }
+      }
     }
-    setLoading(false);
-    loadingRef.current = false;
   };
 
   const handleCopy = async (text: string, id: string) => {
@@ -237,7 +202,7 @@ export function AIReader() {
   };
 
   const handleDeleteConversation = async () => {
-    if (!conversation) return;
+    if (!conversation || loadingRef.current) return;
     if (!window.confirm("确认清除当前对话记录？此操作不可撤销。")) return;
     await db.conversations.delete(conversation.id);
     setMessages([makeWelcomeMsg()]);
@@ -294,6 +259,7 @@ export function AIReader() {
               </button>
               <button
                 onClick={async () => {
+                  if (pendingDocuments.current.has(doc.id)) return;
                   if (!window.confirm(`确认删除文档 "${doc.fileName}"？\n\n此操作将同时删除相关的对话记录、证据和文本块，且不可撤销。`)) return;
                   const convs = await db.conversations.where("documentId").equals(doc.id).toArray();
                   for (const conv of convs) {
@@ -520,6 +486,8 @@ export function AIReader() {
           <div ref={messagesEndRef} />
         </div>
 
+        {loadError && <p role="alert" className="px-4 py-2 text-destructive">{loadError}</p>}
+        {documentLoading && <p role="status" className="px-4 py-2 text-muted-foreground">正在加载文档...</p>}
         {/* Input */}
         <div className="border-t border-border p-4">
           <div className="max-w-3xl mx-auto flex items-center gap-2">
@@ -529,11 +497,12 @@ export function AIReader() {
               onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && handleSend()}
               placeholder={selectedDoc ? `询问 "${selectedDoc.fileName}" 相关内容...` : "询问你的文档..."}
               className="flex-1 px-4 py-2.5 rounded-lg border border-border bg-background text-sm outline-none focus:border-primary/40 transition-colors"
-              disabled={loading}
+              disabled={loading || documentLoading || !!loadError}
             />
             <button
+              aria-label="发送问题"
               onClick={handleSend}
-              disabled={!input.trim() || loading}
+              disabled={!input.trim() || loading || documentLoading || !!loadError}
               className="p-2.5 rounded-lg bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-40 transition-opacity"
             >
               <Send className="w-4 h-4" />

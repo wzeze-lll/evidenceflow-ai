@@ -47,7 +47,7 @@ export function DecisionBrief() {
         .slice(0, 3);
       setFormData(p => ({ ...p, title: names.join("、") + " 分析简报" }));
     }
-  }, [formData.documentIds, documents]);
+  }, [formData.documentIds, formData.title, documents]);
 
   useEffect(() => {
     loadData();

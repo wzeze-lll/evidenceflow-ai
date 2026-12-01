@@ -7,7 +7,7 @@ describe("cn (className utility)", () => {
   });
 
   it("handles conditional classes", () => {
-    expect(cn("a", false && "b", "c")).toBe("a c");
+    expect(cn("a", false, null, undefined, "c")).toBe("a c");
   });
 
   it("resolves Tailwind conflicts", () => {

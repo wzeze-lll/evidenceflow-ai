@@ -22,7 +22,6 @@ import { cn } from "@/lib/utils";
 import type { Claim, Evidence } from "@/types";
 import type { EvidenceRelation } from "@/types";
 import { db } from "@/db/database";
-import { demoClaims, demoEvidences } from "@/data/demo-data";
 import {
   getRelationLabel,
   getRelationColor,
@@ -95,26 +94,27 @@ export function EvidenceChain() {
   const [filterTab, setFilterTab] = useState<FilterTab>("all");
   const [loaded, setLoaded] = useState(false);
 
-  // Load from IndexedDB, fall back to demo data
-  const loadData = useCallback(async () => {
-    try {
-      const dbClaims = await db.claims.orderBy("createdAt").reverse().toArray();
-      const dbEvidences = await db.evidences.toArray();
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-      if (dbClaims.length > 0) {
-        setClaims(dbClaims);
-        setEvidences(dbEvidences);
-      } else {
-        // Fall back to demo data
-        setClaims(demoClaims);
-        setEvidences(demoEvidences);
-      }
+  const loadData = useCallback(async () => {
+    setLoaded(false);
+    setLoadError(null);
+    try {
+      const [dbClaims, dbEvidences] = await Promise.all([
+        db.claims.orderBy("createdAt").reverse().toArray(),
+        db.evidences.toArray(),
+      ]);
+      setClaims(dbClaims);
+      setEvidences(dbEvidences);
+      setSelectedClaimId(dbClaims[0]?.id ?? null);
     } catch {
-      // Fall back to demo data on error
-      setClaims(demoClaims);
-      setEvidences(demoEvidences);
+      setClaims([]);
+      setEvidences([]);
+      setSelectedClaimId(null);
+      setLoadError("无法读取本地证据，请重试。你的数据没有被替换或清空。");
+    } finally {
+      setLoaded(true);
     }
-    setLoaded(true);
   }, []);
 
   useEffect(() => {
@@ -197,6 +197,22 @@ export function EvidenceChain() {
             <div className="h-96 bg-muted rounded-xl" />
           </div>
         </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="p-8 max-w-2xl mx-auto text-center py-20">
+        <h1 className="text-2xl font-bold mb-2">证据链</h1>
+        <p role="alert" className="text-destructive mb-6">{loadError}</p>
+        <button
+          type="button"
+          onClick={() => void loadData()}
+          className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:opacity-90"
+        >
+          重新读取
+        </button>
       </div>
     );
   }
