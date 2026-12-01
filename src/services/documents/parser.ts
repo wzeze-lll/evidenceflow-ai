@@ -7,7 +7,8 @@ function getDocumentType(fileName: string): DocumentType {
     case "pdf": return "pdf";
     case "docx": return "docx";
     case "md": case "markdown": return "md";
-    default: return "txt";
+    case "txt": return "txt";
+    default: throw new Error("不支持的文件格式，请使用 PDF、DOCX、TXT 或 Markdown；旧版 DOC 请先另存为 DOCX。");
   }
 }
 
@@ -58,7 +59,10 @@ function splitIntoSections(text: string): { title: string; content: string; page
       pageNumber: Math.floor(i / 2) + 1,
     }));
   }
-  return sections;
+  return sections.flatMap(section => {
+    const parts = section.content.match(/[\s\S]{1,800}/g) ?? [];
+    return parts.map(content => ({ ...section, content }));
+  });
 }
 
 /**
@@ -276,7 +280,7 @@ export async function parseFile(file: File): Promise<{ document: Document; chunk
     const chunks: DocumentChunk[] = sections.map((section, i) => ({
       id: `${docId}-chunk-${i}`,
       documentId: docId,
-      content: section.content.slice(0, 5000),
+      content: section.content,
       pageNumber: section.pageNumber,
       sectionTitle: section.title,
       position: i,

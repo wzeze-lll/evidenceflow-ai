@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
@@ -28,7 +28,9 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings-store";
-import { db } from "@/db/database";
+import { clearData, exportData } from "@/services/storage/data-transfer";
+import { DEFAULT_SETTINGS } from "@/stores/settings-store";
+import { useAppStore } from "@/stores/app-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -157,11 +159,14 @@ function SettingsSection({
 // ---------------------------------------------------------------------------
 
 export function Settings() {
-  const { settings, loaded, load, update, reset } = useSettingsStore();
+  const { settings, loaded, load, update } = useSettingsStore();
 
   const [showApiKey, setShowApiKey] = useState(false);
   const [testStatus, setTestStatus] = useState<TestStatus>("idle");
   const [testMessage, setTestMessage] = useState("");
+  const operationActive = useRef(false);
+  const [dataBusy, setDataBusy] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
 
   // Load settings on mount
@@ -196,46 +201,28 @@ export function Settings() {
   }, []);
 
   const handleClearAllData = useCallback(async () => {
+    if (operationActive.current) return;
+    operationActive.current = true;
+    setDataBusy(true); setDataError(null);
     try {
-      await Promise.all([
-        db.documents.clear(),
-        db.chunks.clear(),
-        db.workspaces.clear(),
-        db.projects.clear(),
-        db.conversations.clear(),
-        db.claims.clear(),
-        db.evidences.clear(),
-        db.conflicts.clear(),
-        db.consensusTopics.clear(),
-        db.briefs.clear(),
-        db.knowledgeCards.clear(),
-        db.activityLogs.clear(),
-      ]);
-      await reset();
+      await clearData();
+      useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS }, loaded: true });
+      await useAppStore.getState().loadDashboard();
       setClearDialogOpen(false);
     } catch {
-      // Silently handle clear errors
+      setDataError("清除失败，原数据和设置已保留，请重试。");
+    } finally {
+      operationActive.current = false;
+      setDataBusy(false);
     }
-  }, [reset]);
+  }, []);
 
   const handleExportData = useCallback(async () => {
+    if (operationActive.current) return;
+    operationActive.current = true;
+    setDataBusy(true); setDataError(null);
     try {
-      const data: Record<string, unknown[]> = {
-        documents: await db.documents.toArray(),
-        chunks: await db.chunks.toArray(),
-        workspaces: await db.workspaces.toArray(),
-        projects: await db.projects.toArray(),
-        conversations: await db.conversations.toArray(),
-        claims: await db.claims.toArray(),
-        evidences: await db.evidences.toArray(),
-        conflicts: await db.conflicts.toArray(),
-        consensusTopics: await db.consensusTopics.toArray(),
-        briefs: await db.briefs.toArray(),
-        knowledgeCards: await db.knowledgeCards.toArray(),
-        activityLogs: await db.activityLogs.toArray(),
-        settings: (await db.settings.toArray()).map(s => ({ ...s, aiApiKey: s.aiApiKey ? "[已隐藏]" : "" })),
-      };
-
+      const data = await exportData();
       const blob = new Blob([JSON.stringify(data, null, 2)], {
         type: "application/json",
       });
@@ -248,7 +235,10 @@ export function Settings() {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch {
-      // Silently handle export errors
+      setDataError("导出失败，没有生成完整备份，请重试。");
+    } finally {
+      operationActive.current = false;
+      setDataBusy(false);
     }
   }, []);
 
@@ -556,6 +546,7 @@ export function Settings() {
               </Badge>
             </div>
 
+            {!clearDialogOpen && dataError && <p role="alert" className="text-sm text-destructive">{dataError}</p>}
             {/* Actions */}
             <div className="flex items-center gap-3">
               {/* Export */}
@@ -563,6 +554,7 @@ export function Settings() {
                 type="button"
                 variant="outline"
                 size="sm"
+                disabled={dataBusy}
                 onClick={handleExportData}
               >
                 <Download className="w-4 h-4" />
@@ -570,9 +562,9 @@ export function Settings() {
               </Button>
 
               {/* Clear all data with confirmation */}
-              <Dialog open={clearDialogOpen} onOpenChange={setClearDialogOpen}>
+              <Dialog open={clearDialogOpen} onOpenChange={open => { if (!operationActive.current) { setClearDialogOpen(open); setDataError(null); } }}>
                 <DialogTrigger asChild>
-                  <Button type="button" variant="outline" size="sm">
+                  <Button type="button" variant="outline" size="sm" disabled={dataBusy}>
                     <Trash2 className="w-4 h-4 text-destructive" />
                     <span className="text-destructive">清除所有数据</span>
                   </Button>
@@ -601,10 +593,12 @@ export function Settings() {
                       </p>
                     </div>
                   </div>
+                  {dataError && <p role="alert" className="text-sm text-destructive">{dataError}</p>}
                   <DialogFooter>
                     <Button
                       variant="outline"
                       size="sm"
+                      disabled={dataBusy}
                       onClick={() => setClearDialogOpen(false)}
                     >
                       取消
@@ -612,6 +606,7 @@ export function Settings() {
                     <Button
                       variant="destructive"
                       size="sm"
+                      disabled={dataBusy}
                       onClick={handleClearAllData}
                     >
                       <Trash2 className="w-4 h-4" />

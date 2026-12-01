@@ -53,3 +53,13 @@ describe("parseFile", () => {
     expect(result.document.wordCount).toBeGreaterThan(0);
   });
 });
+
+it("keeps the tail of a long single-line document in bounded chunks", async () => {
+  const content = "a".repeat(6200) + "尾部独有标记";
+  const { chunks } = await parseFile(new File([content], "long.txt"));
+  expect(chunks.map(c => c.content).join("")).toBe(content);
+  expect(chunks.every(c => c.content.length <= 800)).toBe(true);
+});
+it("rejects binary DOC instead of treating it as plain text", async () => {
+  await expect(parseFile(new File([new Uint8Array([0xd0, 0xcf, 0x11, 0xe0])], "old.doc"))).rejects.toThrow(/DOCX|不支持/);
+});

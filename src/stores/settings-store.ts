@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { UserSettings } from "@/types";
 import { db } from "@/db/database";
 
-const DEFAULT_SETTINGS: UserSettings = {
+export const DEFAULT_SETTINGS: UserSettings = {
   theme: "system",
   aiProvider: "mock",
   aiApiKey: "",

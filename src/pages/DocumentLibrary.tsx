@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { db } from "@/db/database";
 import { deleteDocument } from "@/services/conversations/delete-records";
+import { persistDocument } from "@/services/documents/persist-document";
 import { parseFile } from "@/services/documents/parser";
 import { useAppStore } from "@/stores/app-store";
 import type { Document } from "@/types";
@@ -19,6 +20,7 @@ export function DocumentLibrary() {
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [search, setSearch] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const uploadInProgress = useRef(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [detailDoc, setDetailDoc] = useState<Document | null>(null);
@@ -51,104 +53,50 @@ export function DocumentLibrary() {
   }, [loadDocuments]);
 
   const handleFileUpload = async (files: FileList | File[]) => {
+    if (uploadInProgress.current) return;
+    uploadInProgress.current = true;
     setUploading(true);
     setUploadError(null);
-    const fileArray = Array.from(files);
-
-    for (const file of fileArray) {
-      // Validate
-      const validTypes = [".pdf", ".docx", ".doc", ".txt", ".md", ".markdown"];
-      const ext = "." + file.name.split(".").pop()?.toLowerCase();
-      if (!validTypes.includes(ext)) {
-        setUploadError(`不支持的文件类型：${file.name}。支持：PDF、DOCX、TXT、MD`);
-        continue;
-      }
-      if (file.size > 50 * 1024 * 1024) {
-        setUploadError(`文件过大：${file.name}。最大 50MB`);
-        continue;
-      }
-      if (file.size === 0) {
-        setUploadError(`文件为空：${file.name}`);
-        continue;
-      }
-
-      // Check duplicate - filter in JS since fileName isn't indexed
-      const allDocs = await db.documents.toArray();
-      const existing = allDocs.find(d => d.fileName === file.name && d.parseStatus !== 'parsing');
-      if (existing) {
-        setUploadError(`文件已存在：${file.name}`);
-        continue;
-      }
-
-      const pendingId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      try {
-        const pendingDoc: Document = {
-          id: pendingId,
-          workspaceId: "",
-          fileName: file.name,
-          fileType: ext.replace(".", "") as Document["fileType"],
-          fileSize: file.size,
-          pageCount: 0,
-          wordCount: 0,
-          parseStatus: "parsing",
-          tags: [],
-          isFavorite: false,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          keywords: [],
-          chunkCount: 0,
-          summary: "",
-        };
-        await db.documents.put(pendingDoc);
-        setDocuments((prev) => [pendingDoc, ...prev]);
-
-        const { document, chunks } = await parseFile(file);
-
-        // Ensure there's a non-demo workspace — create one if needed
-        let workspaces = await db.workspaces.toArray();
-        const nonDemoWs = workspaces.filter(w => !w.isDemo);
-        let targetWs = nonDemoWs[0];
-        if (!targetWs) {
-          targetWs = {
-            id: `ws-${Date.now()}`,
-            name: "默认工作区",
-            description: "默认工作区",
-            documentIds: [] as string[],
-            isDemo: false,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+    const errors: string[] = [];
+    try {
+      for (const file of Array.from(files)) {
+        const ext = "." + file.name.split(".").pop()?.toLowerCase();
+        const pendingId = `pending-${crypto.randomUUID()}`;
+        try {
+          if (![".pdf", ".docx", ".txt", ".md", ".markdown"].includes(ext)) throw new Error("支持 PDF、DOCX、TXT、MD；旧版 DOC 请先另存为 DOCX。");
+          if (file.size > 50 * 1024 * 1024) throw new Error("文件过大，最大 50MB。");
+          if (file.size === 0) throw new Error("文件为空。");
+          const existing = await db.documents.filter(d => d.fileName === file.name).first();
+          if (existing) throw new Error("同名文件已存在或正在解析。");
+          const now = new Date().toISOString();
+          const pendingDoc: Document = {
+            id: pendingId, workspaceId: "", fileName: file.name,
+            fileType: ext === ".markdown" ? "md" : ext.slice(1) as Document["fileType"],
+            fileSize: file.size, pageCount: 0, wordCount: 0, parseStatus: "parsing",
+            tags: [], isFavorite: false, createdAt: now, updatedAt: now,
+            keywords: [], chunkCount: 0, summary: "",
           };
-          await db.workspaces.put(targetWs);
+          await db.documents.put(pendingDoc);
+          setDocuments(prev => [pendingDoc, ...prev]);
+          const parsed = await parseFile(file);
+          const document = await persistDocument(pendingId, parsed.document, parsed.chunks);
+          setDocuments(prev => prev.map(d => d.id === pendingId ? document : d));
+        } catch (err) {
+          errors.push(`${file.name}：${err instanceof Error ? err.message : String(err)}`);
+          try {
+            await db.documents.delete(pendingId);
+            setDocuments(prev => prev.filter(d => d.id !== pendingId));
+          } catch {
+            errors.push("未能清理导入中的占位记录，请恢复存储权限后删除该记录再重试。");
+          }
         }
-        document.workspaceId = targetWs.id;
-        await db.workspaces.update(targetWs.id, {
-          documentIds: [...targetWs.documentIds, document.id],
-        });
-
-        await db.documents.delete(pendingId);
-        await db.documents.put(document);
-        await db.chunks.bulkPut(chunks);
-
-        await db.activityLogs.put({
-          id: `log-${Date.now()}`,
-          action: "uploaded_document",
-          entityType: "document",
-          entityId: document.id,
-          entityName: document.fileName,
-          timestamp: new Date().toISOString(),
-          details: `上传并解析完成：${chunks.length} 文本块`,
-        });
-
-        setDocuments((prev) => prev.map((d) => (d.id === pendingId ? document : d)));
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setUploadError(`解析失败 ${file.name}: ${msg}`);
-        setDocuments((prev) => prev.filter((d) => d.id !== pendingId));
-        try { await db.documents.delete(pendingId); } catch {}
       }
+    } finally {
+      uploadInProgress.current = false;
+      setUploading(false);
+      setUploadError(errors.length ? errors.join("；") : null);
+      await loadDashboard();
     }
-    setUploading(false);
-    await loadDashboard();
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -235,9 +183,9 @@ export function DocumentLibrary() {
             <input
               type="file"
               multiple
-              accept=".pdf,.docx,.doc,.txt,.md,.markdown"
+              accept=".pdf,.docx,.txt,.md,.markdown" disabled={uploading}
               className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-              onChange={(e) => { if (e.target.files?.length) handleFileUpload(e.target.files); }}
+              onChange={(e) => { if (e.target.files?.length) void handleFileUpload(Array.from(e.target.files)); e.target.value = ""; }}
             />
           </label>
         </div>
@@ -300,7 +248,7 @@ export function DocumentLibrary() {
             <input
               type="file"
               multiple
-              accept=".pdf,.docx,.doc,.txt,.md,.markdown"
+              accept=".pdf,.docx,.txt,.md,.markdown" disabled={uploading}
               className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
               onChange={(e) => { if (e.target.files?.length) { handleFileUpload(e.target.files); e.target.value = ''; } }}
             />
@@ -339,7 +287,7 @@ export function DocumentLibrary() {
             <label className="inline-flex items-center gap-2 text-sm text-primary hover:underline cursor-pointer">
               <Upload className="w-4 h-4" />
               上传你的第一份文档
-              <input type="file" multiple accept=".pdf,.docx,.doc,.txt,.md,.markdown" className="hidden" onChange={(e) => e.target.files && handleFileUpload(e.target.files)} />
+              <input type="file" multiple accept=".pdf,.docx,.txt,.md,.markdown" disabled={uploading} className="hidden" onChange={(e) => { if (e.target.files?.length) void handleFileUpload(Array.from(e.target.files)); e.target.value = ""; }} />
             </label>
           )}
         </div>

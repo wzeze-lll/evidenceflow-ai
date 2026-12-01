@@ -27,7 +27,7 @@ export class EvidenceFlowDB extends Dexie {
   consensusTopics!: Table<ConsensusTopic, string>;
   briefs!: Table<DecisionBrief, string>;
   knowledgeCards!: Table<KnowledgeCard, string>;
-  settings!: Table<UserSettings, string>;
+  settings!: Table<UserSettings & { id: string }, string>;
   activityLogs!: Table<ActivityLog, string>;
 
   constructor() {
