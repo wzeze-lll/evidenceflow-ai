@@ -5,10 +5,15 @@ import { MemoryRouter } from "react-router-dom";
 import { AIReader } from "@/pages/AIReader";
 import { db } from "@/db/database";
 import { useAppStore } from "@/stores/app-store";
+import { deleteConversation } from "@/services/conversations/delete-records";
 import { saveResponse } from "@/services/conversations/save-response";
 import type { AIMessage, AIConversation, Document } from "@/types";
 const { chat } = vi.hoisted(() => ({ chat: vi.fn() }));
 vi.mock("@/services/ai/provider", () => ({ getAIProvider: () => ({ chat }) }));
+vi.mock("@/services/conversations/delete-records", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/conversations/delete-records")>();
+  return { ...actual, deleteConversation: vi.fn(actual.deleteConversation) };
+});
 const docs: Document[] = ["a", "b"].map(id => ({ id, fileName: `${id}.txt`, workspaceId: "w", fileType: "txt", fileSize: 1, pageCount: 1, wordCount: 1, parseStatus: "ready", tags: [], isFavorite: false, keywords: [], chunkCount: 1, createdAt: "", updatedAt: "" }));
 beforeEach(async () => {
   chat.mockReset().mockResolvedValue({content:"成功回答",citations:[]});
@@ -91,4 +96,19 @@ it("prevents overlapping sends after switching away and back to a pending docume
   await act(async()=>{finish({content:"A完成",citations:[]});});
   await screen.findByText("A完成");
   expect(screen.getByRole("textbox")).toBeEnabled();expect(chat).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the active document visible when clearing another conversation finishes late", async () => {
+  await start();send("保存的问题");await screen.findByText("成功回答");
+  vi.spyOn(window,"confirm").mockReturnValue(true);
+  let finish!:()=>void;
+  const actual = await vi.importActual<typeof import("@/services/conversations/delete-records")>("@/services/conversations/delete-records");
+  vi.mocked(deleteConversation).mockImplementationOnce(id => new Promise<void>(resolve => { finish = resolve; }).then(() => actual.deleteConversation(id)));
+  fireEvent.click(screen.getByRole("button",{name:"清除对话记录"}));
+  fireEvent.click(screen.getByRole("button",{name:"b.txt"}));
+  await waitFor(()=>expect(screen.getByPlaceholderText('询问 "b.txt" 相关内容...')).toBeEnabled());
+  await act(async()=>{ finish(); });
+  await waitFor(async()=>expect(await db.conversations.count()).toBe(0));
+  expect(screen.getByPlaceholderText('询问 "b.txt" 相关内容...')).toBeEnabled();
+  expect(screen.queryByText("成功回答")).not.toBeInTheDocument();
 });

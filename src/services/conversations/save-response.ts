@@ -5,6 +5,9 @@ import type { AIConversation, AIMessage } from "@/types";
 /** Keep the answer and its evidence together: a storage failure rolls back all three tables. */
 export async function saveResponse(conversation: AIConversation, question: string, answer: AIMessage) {
   await db.transaction("rw", db.conversations, db.claims, db.evidences, async () => {
+    if (!await db.conversations.get(conversation.id)) {
+      throw new Error("原对话已被删除，本次回答未保存。请重新开始对话。");
+    }
     await db.conversations.put(conversation);
     if (!answer.citations.length) return;
     const claimId = generateId();

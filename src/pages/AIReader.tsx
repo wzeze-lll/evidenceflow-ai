@@ -5,6 +5,7 @@ import {
   Send, Loader2, FileText, ExternalLink, Copy, Check, Download, Trash2,
 } from "lucide-react";
 import { db } from "@/db/database";
+import { deleteConversation, deleteDocument } from "@/services/conversations/delete-records";
 import { saveResponse } from "@/services/conversations/save-response";
 import { getAIProvider } from "@/services/ai/provider";
 import { retrieveRelevantChunks } from "@/services/retrieval/keyword-retrieval";
@@ -42,6 +43,7 @@ export function AIReader() {
   const pendingDocuments = useRef(new Set<string>());
   const activeDocument = useRef<string | null>(null);
   const [documentLoading, setDocumentLoading] = useState(true);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const { openEvidenceDrawer } = useAppStore();
 
@@ -50,7 +52,7 @@ export function AIReader() {
   // sidebar clicks (which do not change the URL).
   const loadDataForDoc = useCallback(async (targetDocId: string | null) => {
     const version = ++loadVersion.current;
-    setDocumentLoading(true); setLoadError(null);
+    setDocumentLoading(true); setLoadError(null); setActionError(null);
     activeDocument.current = targetDocId || "";
     loadingRef.current = pendingDocuments.current.has(activeDocument.current);
     setLoading(loadingRef.current);
@@ -202,11 +204,26 @@ export function AIReader() {
   };
 
   const handleDeleteConversation = async () => {
-    if (!conversation || loadingRef.current) return;
-    if (!window.confirm("确认清除当前对话记录？此操作不可撤销。")) return;
-    await db.conversations.delete(conversation.id);
-    setMessages([makeWelcomeMsg()]);
-    setConversation(null);
+    if (!conversation || loadingRef.current || documentLoading) return;
+    if (!window.confirm("确认清除当前对话及其结论和证据？此操作不可撤销。")) return;
+    const targetKey = conversation.documentId || "";
+    const version = loadVersion.current;
+    pendingDocuments.current.add(targetKey);
+    loadingRef.current = true;
+    setLoading(true);
+    setActionError(null);
+    try {
+      await deleteConversation(conversation.id);
+      if (activeDocument.current === targetKey) void loadDataForDoc(targetKey || null);
+    } catch {
+      if (version === loadVersion.current) setActionError("清除失败，原对话和证据已保留，请重试。");
+    } finally {
+      pendingDocuments.current.delete(targetKey);
+      if (activeDocument.current === targetKey) {
+        loadingRef.current = false;
+        setLoading(false);
+      }
+    }
   };
 
   const handleDownloadDoc = (doc: Document) => {
@@ -261,24 +278,13 @@ export function AIReader() {
                 onClick={async () => {
                   if (pendingDocuments.current.has(doc.id)) return;
                   if (!window.confirm(`确认删除文档 "${doc.fileName}"？\n\n此操作将同时删除相关的对话记录、证据和文本块，且不可撤销。`)) return;
-                  const convs = await db.conversations.where("documentId").equals(doc.id).toArray();
-                  for (const conv of convs) {
-                    await db.claims.where("conversationId").equals(conv.id).delete();
-                    await db.conversations.delete(conv.id);
+                  const version = loadVersion.current;
+                  try {
+                    await deleteDocument(doc.id);
+                    if (version === loadVersion.current) void loadDataForDoc(null);
+                  } catch {
+                    if (version === loadVersion.current) setActionError("删除失败，原文档及关联数据已保留，请重试。");
                   }
-                  await db.chunks.where("documentId").equals(doc.id).delete();
-                  await db.evidences.where("documentId").equals(doc.id).delete();
-                  await db.documents.delete(doc.id);
-                  // Remove from workspace
-                  const workspaces = await db.workspaces.toArray();
-                  for (const ws of workspaces) {
-                    if (ws.documentIds.includes(doc.id)) {
-                      await db.workspaces.update(ws.id, {
-                        documentIds: ws.documentIds.filter(id => id !== doc.id),
-                      });
-                    }
-                  }
-                  loadDataForDoc(null);
                 }}
                 className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-destructive shrink-0"
                 title="删除"
@@ -486,6 +492,7 @@ export function AIReader() {
           <div ref={messagesEndRef} />
         </div>
 
+        {actionError && <p role="alert" className="px-4 py-2 text-destructive">{actionError}</p>}
         {loadError && <p role="alert" className="px-4 py-2 text-destructive">{loadError}</p>}
         {documentLoading && <p role="status" className="px-4 py-2 text-muted-foreground">正在加载文档...</p>}
         {/* Input */}

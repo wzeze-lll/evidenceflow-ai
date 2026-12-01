@@ -6,6 +6,7 @@ import {
   FileType, AlertCircle, CheckCircle2, Loader2, X, Eye, Download,
 } from "lucide-react";
 import { db } from "@/db/database";
+import { deleteDocument } from "@/services/conversations/delete-records";
 import { parseFile } from "@/services/documents/parser";
 import { useAppStore } from "@/stores/app-store";
 import type { Document } from "@/types";
@@ -162,27 +163,14 @@ export function DocumentLibrary() {
     if (!doc) return;
     if (!window.confirm(`确认删除文档 "${doc.fileName}"？\n\n此操作将同时删除相关的对话记录、证据和文本块，且不可撤销。`)) return;
 
-    // Delete conversations for this document
-    const convs = await db.conversations.where("documentId").equals(docId).toArray();
-    for (const conv of convs) {
-      await db.claims.where("conversationId").equals(conv.id).delete();
-      await db.conversations.delete(conv.id);
+    try {
+      await deleteDocument(docId);
+      setDocuments((prev) => prev.filter((d) => d.id !== docId));
+      setDetailDoc(null);
+      await loadDashboard();
+    } catch {
+      setUploadError("删除失败，原文档及关联数据已保留，请重试。");
     }
-    // Delete chunks, evidences, and document
-    await db.chunks.where("documentId").equals(docId).delete();
-    await db.evidences.where("documentId").equals(docId).delete();
-    await db.documents.delete(docId);
-    // Remove from workspace
-    const workspaces = await db.workspaces.toArray();
-    for (const ws of workspaces) {
-      if (ws.documentIds.includes(docId)) {
-        await db.workspaces.update(ws.id, {
-          documentIds: ws.documentIds.filter(id => id !== docId),
-        });
-      }
-    }
-    setDocuments((prev) => prev.filter((d) => d.id !== docId));
-    setDetailDoc(null);
   };
 
   const toggleFavorite = async (doc: Document) => {
