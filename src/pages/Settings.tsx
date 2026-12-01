@@ -29,7 +29,6 @@ import {
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings-store";
 import { clearData, exportData } from "@/services/storage/data-transfer";
-import { DEFAULT_SETTINGS } from "@/stores/settings-store";
 import { useAppStore } from "@/stores/app-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -205,8 +204,9 @@ export function Settings() {
     operationActive.current = true;
     setDataBusy(true); setDataError(null);
     try {
+      await useSettingsStore.getState().flush();
       await clearData();
-      useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS }, loaded: true });
+      await useSettingsStore.getState().load();
       await useAppStore.getState().loadDashboard();
       setClearDialogOpen(false);
     } catch {

@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { db } from "@/db/database";
 import { deleteConversation, deleteDocument } from "@/services/conversations/delete-records";
+import { exportConversations } from "@/services/conversations/export-conversations";
 import { saveResponse } from "@/services/conversations/save-response";
 import { getAIProvider } from "@/services/ai/provider";
 import { retrieveRelevantChunks } from "@/services/retrieval/keyword-retrieval";
@@ -226,6 +227,21 @@ export function AIReader() {
     }
   };
 
+  const handleExportConversations = async (format: "json" | "csv") => {
+    setActionError(null);
+    try {
+      const data = await exportConversations(format);
+      const url = URL.createObjectURL(new Blob([data.content], { type: data.mime }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `聊天记录_${new Date().toISOString().slice(0, 10)}.${format}`;
+      document.body.appendChild(link);
+      try { link.click(); } finally { link.remove(); URL.revokeObjectURL(url); }
+    } catch {
+      setActionError("聊天导出失败，没有生成完整文件，请重试。");
+    }
+  };
+
   const handleDownloadDoc = (doc: Document) => {
     // Download the text content of a document
     db.chunks.where("documentId").equals(doc.id).toArray().then((chs) => {
@@ -313,6 +329,11 @@ export function AIReader() {
 
         {/* Export & Delete buttons */}
         <div className="mt-4 space-y-1 border-t border-border pt-3">
+          <div className="flex gap-2">
+            <button type="button" onClick={() => void handleExportConversations("json")} className="px-2 py-1 text-xs rounded border hover:bg-muted">导出全部 JSON</button>
+            <button type="button" onClick={() => void handleExportConversations("csv")} className="px-2 py-1 text-xs rounded border hover:bg-muted">导出全部 CSV</button>
+          </div>
+          <p className="text-xs text-muted-foreground">含已保存的对话与引用，不含原始附件或 API 密钥。</p>
           {messages.length > 1 && (
             <>
               <button
